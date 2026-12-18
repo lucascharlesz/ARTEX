@@ -1,0 +1,27 @@
+#!/bin/sh
+# /usr/local/bin/bbot in the panel image (see the bbot step in the Dockerfile).
+#
+# Module dependencies are installed by the Dockerfile, pinned and verified, so
+# bbot's own dependency installer stays off for every caller: root or the agent
+# executor, with or without --no-deps on the command line. An install at scan
+# time would run pip, apt, ansible or a download that an egress allowlist
+# blocks. --no-deps is mutually exclusive with --force-deps, --retry-deps and
+# --ignore-failed-deps, so bbot rejects those instead of installing.
+#
+# bbot looks for tools under <deps home>/tools and must be able to write there,
+# so each user gets its own deps home in $HOME/.bbot, linked to the root-owned
+# tools in /opt/bbot-deps/tools, plus the marker that tells bbot its core tools
+# were checked at build time (otherwise it runs that check, an install, first).
+set -eu
+deps="${HOME:?}/.bbot"
+mkdir -p "$deps/tools" "$deps/cache"
+for src in /opt/bbot-deps/tools/*; do
+  dst="$deps/tools/${src##*/}"
+  if [ "$(readlink "$dst" 2>/dev/null || true)" != "$src" ]; then
+    rm -rf "$dst"
+    ln -s "$src" "$dst"
+  fi
+done
+: >"$deps/cache/$(cat /opt/bbot-deps/core-deps-marker)"
+export BBOT_SHARED_DEPS_DIR="$deps"
+exec /opt/bbot/bin/bbot --no-deps "$@"
