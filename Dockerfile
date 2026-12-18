@@ -50,6 +50,56 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
 
+# --------------------------------------------------------------- bbot tools ---
+# Release binaries for the bbot modules ARTEX runs (gowitness, fingerprintx,
+# legba; see the bbot step in the runtime stage). bbot would download each one
+# itself, unverified; here each is pinned to the version bbot 3.1.0's module
+# config names and to a per-architecture digest written in this file, for the
+# reason given at the tools stage. bbot's nuclei module runs the nuclei from the
+# tools stage, which is the same v3.11.1.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS bbot-tools
+ARG TARGETARCH
+ARG GOWITNESS_VERSION=3.1.1
+ARG GOWITNESS_SHA256_AMD64=57b3188e24782c27fdf72493ce599537efd3187d03b80f8afe733c72d68c5517
+ARG GOWITNESS_SHA256_ARM64=a24284b4df4ea94a34edc55232b5d102555dcd01c73b1eb950ac4e304f753784
+ARG FINGERPRINTX_VERSION=v1.1.4
+ARG FINGERPRINTX_SHA256_AMD64=28be7f208fcef4fa58a37cec4ab09a520551235b27304efc6b2719a162350512
+ARG FINGERPRINTX_SHA256_ARM64=00540e8f7cc5f0d7ab22a4108869946af47322458dd630b77dfb377a95b600d8
+ARG LEGBA_VERSION=1.1.1
+ARG LEGBA_SHA256_AMD64=7a01c975e5329e8f819ca552b9b734102ffbd30f1b6f7739b1cf1108a22eb096
+ARG LEGBA_SHA256_ARM64=dd50d37f1d6d7c4e64460816b46d5790223c6a4583fa2230da7bd506f272d9e0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) GO_ARCH=amd64; LEGBA_ARCH=x86_64; \
+             GOWITNESS_SUM="$GOWITNESS_SHA256_AMD64"; FINGERPRINTX_SUM="$FINGERPRINTX_SHA256_AMD64"; \
+             LEGBA_SUM="$LEGBA_SHA256_AMD64" ;; \
+      arm64) GO_ARCH=arm64; LEGBA_ARCH=arm64; \
+             GOWITNESS_SUM="$GOWITNESS_SHA256_ARM64"; FINGERPRINTX_SUM="$FINGERPRINTX_SHA256_ARM64"; \
+             LEGBA_SUM="$LEGBA_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out; \
+    fetch() { base="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/t; mkdir -p /tmp/t/x; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/t/$asset"; \
+      if [ -z "$want" ]; then echo "no pinned digest for $asset" >&2; exit 1; fi; \
+      got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
+      if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
+      case "$asset" in *.tar.gz) tar -xzf "/tmp/t/$asset" -C /tmp/t/x ;; *) cp "/tmp/t/$asset" "/tmp/t/x/$name" ;; esac; \
+      find /tmp/t/x -type f -name "$name" -exec install -m 0755 {} /out/ \; ; \
+      [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
+      rm -rf /tmp/t; }; \
+    gh="https://github.com"; \
+    fetch "$gh/sensepost/gowitness/releases/download/$GOWITNESS_VERSION" \
+      "gowitness-${GOWITNESS_VERSION}-linux-${GO_ARCH}" "$GOWITNESS_SUM" gowitness; \
+    fetch "$gh/praetorian-inc/fingerprintx/releases/download/$FINGERPRINTX_VERSION" \
+      "fingerprintx_${FINGERPRINTX_VERSION#v}_linux_${GO_ARCH}.tar.gz" "$FINGERPRINTX_SUM" fingerprintx; \
+    fetch "$gh/evilsocket/legba/releases/download/$LEGBA_VERSION" \
+      "legba-${LEGBA_VERSION}-linux-${LEGBA_ARCH}.tar.gz" "$LEGBA_SUM" legba
+
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
 # on the build platform and copied into /usr/local/bin of the runtime image so hunt
@@ -260,46 +310,72 @@ RUN set -eux; \
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
 # (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
 # isolate it from the image python, installed from a fully hashed lock
-# (requirements-bbot.lock, 60 packages, generated for CPython 3.12). Module
-# dependencies are preinstalled (--install-all-deps) so scans never need pip at
-# runtime, which would fail under a program's egress allowlist. The lock pins the
-# base install; bbot's module extras are still resolved by --install-all-deps.
+# (requirements-bbot.lock, 60 packages, generated for CPython 3.12).
+#
+# Module dependencies are installed here for the modules ARTEX runs
+# (skills/bbot-recon), never by bbot itself: pip extras from the hashed
+# requirements-bbot-modules.lock; gowitness, fingerprintx and legba from the
+# bbot-tools stage; retire.js with `npm ci --ignore-scripts` from
+# deploy/bbot/retirejs on the Node installed above; chromium, masscan and medusa
+# from Debian. /usr/local/bin/bbot (deploy/bbot/bbot) always passes --no-deps and
+# gives each user (root, the executor) a deps home linked to /opt/bbot-deps/tools
+# plus the marker for bbot's core-tool check, so no scan installs anything. The
+# dry runs below fail the build unless every module's setup succeeds, as root and
+# as uid 10001. Modules outside that list get no dependencies.
 #
 # orjson <= 3.13.0 is unpatched (CVE-2026-111182, CVE-2026-111186,
 # CVE-2026-111189). Trail of Bits' meteorjson fork keeps the 3.13 API and fixes
 # the reported flaws; meteorjson-orjson installs a .pth import hook so bbot's
-# `import orjson` resolves to meteorjson. orjson itself is removed after bbot's
-# own dependency install; the assertion below fails the build if the hook is not
-# in effect.
+# `import orjson` resolves to meteorjson. orjson itself is removed after the
+# module dependencies are installed; the assertion below fails the build if the
+# hook is not in effect.
+#
+# OPENSSL_armcap=0 in the dry runs: cryptography's bundled OpenSSL probes CPU
+# features at load, and on some arm64 hosts (Apple silicon VMs) that probe dies
+# with SIGILL. The dry runs check dependencies, not the host CPU.
 ARG BBOT_VERSION=3.1.0
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 COPY requirements-bbot-meteorjson.lock /tmp/requirements-bbot-meteorjson.lock
-# arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
+COPY requirements-bbot-modules.lock /tmp/requirements-bbot-modules.lock
+COPY deploy/bbot/retirejs/package.json deploy/bbot/retirejs/package-lock.json /opt/bbot-deps/tools/retirejs/
+COPY deploy/bbot/bbot /usr/local/bin/bbot
+COPY --from=bbot-tools /out/ /opt/bbot-deps/tools/
 RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends chromium masscan medusa; \
+    rm -rf /var/lib/apt/lists/*; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot-meteorjson.lock; \
-    rm -f /tmp/requirements-bbot.lock /tmp/requirements-bbot-meteorjson.lock; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes --no-deps -r /tmp/requirements-bbot-modules.lock; \
+    /opt/bbot/bin/pip check; \
+    rm -f /tmp/requirements-bbot.lock /tmp/requirements-bbot-meteorjson.lock /tmp/requirements-bbot-modules.lock; \
     /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
-    ln -s /opt/bbot/bin/bbot /usr/local/bin/bbot; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      apt-get update; \
-      apt-get install -y --no-install-recommends chromium; \
-      rm -rf /var/lib/apt/lists/*; \
-      bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
-      sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
-    fi; \
-    bbot -y --install-all-deps; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
-    fi; \
-    bbot --version >/dev/null; \
+    chmod 0755 /usr/local/bin/bbot; \
+    tools=/opt/bbot-deps/tools; \
+    ln -s /usr/local "$tools/node"; \
+    cd "$tools/retirejs"; \
+    npm ci --ignore-scripts --omit=optional --no-fund --no-audit; \
+    rm -rf /root/.npm; \
+    cd /; \
     /opt/bbot/bin/pip uninstall -y orjson; \
     /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
-    ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
-
+    /opt/bbot/bin/python -c 'import mmh3, orjson; from bbot.core.helpers.depsinstaller.installer import DepsInstaller as D; print(mmh3.hash(orjson.dumps(D.CORE_DEPS, option=orjson.OPT_SORT_KEYS)))' >/opt/bbot-deps/core-deps-marker; \
+    bbot --version >/dev/null; \
+    "$tools/gowitness" version; "$tools/fingerprintx" --help >/dev/null; "$tools/legba" --version; \
+    "$tools/node/bin/node" "$tools/retirejs/node_modules/.bin/retire" --version; \
+    chromium --version; masscan --version | head -n 3; medusa -V | head -n 1; \
+    mods=wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs,fingerprintx,baddns,baddns_direct,baddns_zone,badsecrets,crt_db,legba,medusa; \
+    dry() { log="$1"; m="$2"; shift 2; \
+      OPENSSL_armcap=0 "$@" --dry-run -t example.com -m "$m" --no-color >"$log" 2>&1 || { cat "$log"; exit 1; }; \
+      if grep -qE "Installing|ERRR|CRITICAL|[Ss]etup (hard-|soft-)?failed|[Ff]ailed to (install|set up)" "$log" \
+        || ! grep -qE "Setup succeeded for ([0-9]+)/\1 modules" "$log"; then cat "$log"; exit 1; fi; \
+      grep -E "Loaded|Setup succeeded" "$log"; }; \
+    dry /tmp/bbot-dry-root.log "$mods,portscan" bbot; \
+    exec_home="$(mktemp -d)"; chown 10001:10001 "$exec_home"; \
+    dry /tmp/bbot-dry-exec.log "$mods" setpriv --reuid=10001 --regid=10001 --clear-groups env HOME="$exec_home" USER=artex-exec bbot; \
+    rm -rf "$exec_home" /tmp/bbot-dry-*.log /root/.bbot /root/.config/bbot; \
+    ls -la /opt/bbot-deps /opt/bbot-deps/tools
 
 # Playwright MCP, CLI and playwright, installed from a committed lockfile
 # (deploy/playwright-tools): npm ci checks every tarball against its lock
@@ -364,7 +440,7 @@ RUN chmod 0711 /app \
     && chmod +x /app/artex /app/start.sh \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
-# No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
+# No setuid or setgid programs (su, passwd, mount, ...): an
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +

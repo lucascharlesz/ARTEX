@@ -1,0 +1,9 @@
+{
+  "name": "artex-bbot-retirejs",
+  "private": true,
+  "description": "retire.js for bbot's retirejs module, installed with npm ci --ignore-scripts from the lock next to this file",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "retire": "5.3.0"
+  }
+}
