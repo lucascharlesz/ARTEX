@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -134,5 +136,91 @@ func TestSkillPlaywrightInstallsMatchDockerfilePins(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("no Playwright install found in skills/; the playwright-cli skill should name its pinned version")
+	}
+}
+
+// The image installs the three packages from deploy/playwright-tools with
+// `npm ci --ignore-scripts`, so package.json and the lock must name exactly the
+// versions the Dockerfile ARGs pin (the build checks the installed copies against
+// the ARGs too). Every locked tarball needs an integrity hash, and a package that
+// gains an install script fails here: --ignore-scripts would skip it silently, so
+// it needs a review first.
+func TestPlaywrightToolsLockMatchesDockerfilePins(t *testing.T) {
+	pins := dockerfilePlaywrightPins(t)
+	want := map[string]string{
+		"@playwright/cli": pins["PLAYWRIGHT_CLI_VERSION"],
+		"@playwright/mcp": pins["PLAYWRIGHT_MCP_VERSION"],
+		"playwright":      pins["PLAYWRIGHT_VERSION"],
+	}
+	dir := filepath.Join("..", "deploy", "playwright-tools")
+
+	var pkg struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	readPlaywrightToolsJSON(t, filepath.Join(dir, "package.json"), &pkg)
+	if !maps.Equal(pkg.Dependencies, want) {
+		t.Errorf("deploy/playwright-tools/package.json dependencies = %v, want %v (the Dockerfile pins)", pkg.Dependencies, want)
+	}
+
+	var lock struct {
+		LockfileVersion int `json:"lockfileVersion"`
+		Packages        map[string]struct {
+			Version          string            `json:"version"`
+			Integrity        string            `json:"integrity"`
+			HasInstallScript bool              `json:"hasInstallScript"`
+			Dependencies     map[string]string `json:"dependencies"`
+		} `json:"packages"`
+	}
+	readPlaywrightToolsJSON(t, filepath.Join(dir, "package-lock.json"), &lock)
+	if lock.LockfileVersion != 3 {
+		t.Errorf("package-lock.json lockfileVersion = %d, want 3", lock.LockfileVersion)
+	}
+	if root := lock.Packages[""].Dependencies; !maps.Equal(root, want) {
+		t.Errorf("package-lock.json root dependencies = %v, want %v; regenerate the lock", root, want)
+	}
+	for name, v := range want {
+		if got := lock.Packages["node_modules/"+name].Version; got != v {
+			t.Errorf("package-lock.json installs %s@%s, want %s (the Dockerfile pin)", name, got, v)
+		}
+	}
+	for key, p := range lock.Packages {
+		if key == "" {
+			continue
+		}
+		if !strings.HasPrefix(p.Integrity, "sha512-") {
+			t.Errorf("package-lock.json %s has no sha512 integrity hash", key)
+		}
+		if p.HasInstallScript {
+			t.Errorf("package-lock.json %s has an install script, which npm ci --ignore-scripts skips; review it", key)
+		}
+	}
+}
+
+// The Chromium builds are copied from the official Playwright image; its tag
+// must name the same Playwright release as PLAYWRIGHT_VERSION, pinned by digest.
+func TestPlaywrightBrowsersImageMatchesPlaywrightPin(t *testing.T) {
+	pins := dockerfilePlaywrightPins(t)
+	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	re := regexp.MustCompile(`(?m)^FROM mcr\.microsoft\.com/playwright:v(\S+)-noble@sha256:[0-9a-f]{64} AS playwright-browsers\s*$`)
+	ms := re.FindAllStringSubmatch(string(raw), -1)
+	if len(ms) != 1 {
+		t.Fatalf("Dockerfile has %d digest-pinned mcr.microsoft.com/playwright:v<version>-noble AS playwright-browsers stages, want 1", len(ms))
+	}
+	if ms[0][1] != pins["PLAYWRIGHT_VERSION"] {
+		t.Errorf("playwright-browsers stage uses Playwright %s, PLAYWRIGHT_VERSION is %s", ms[0][1], pins["PLAYWRIGHT_VERSION"])
+	}
+}
+
+func readPlaywrightToolsJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
 	}
 }

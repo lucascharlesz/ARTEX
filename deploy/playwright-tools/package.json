@@ -1,0 +1,11 @@
+{
+  "name": "artex-playwright-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Playwright packages baked into the panel image (Dockerfile runtime stage). Exact versions; keep in sync with the Dockerfile PLAYWRIGHT_*_VERSION ARGs.",
+  "dependencies": {
+    "@playwright/cli": "0.1.25",
+    "@playwright/mcp": "0.0.86",
+    "playwright": "1.65.1"
+  }
+}
