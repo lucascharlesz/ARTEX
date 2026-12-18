@@ -162,6 +162,27 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
+# ---------------------------------------------------- playwright browsers ---
+# The Chromium builds the Playwright packages in the runtime stage launch, copied
+# from Microsoft's Playwright image pinned by its multi-arch index digest rather
+# than fetched by `playwright install` from Playwright's CDN, which offers no
+# checksum we control (see the tools stage for why digests live here). The tag
+# follows PLAYWRIGHT_VERSION (server/playwright_pins_test.go checks it); the
+# revisions are the ones every playwright-core in deploy/playwright-tools expects
+# (browsers.json), and the runtime stage proves that offline. The image ships its
+# browsers world-writable, so the copy drops group and other write.
+FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 AS playwright-browsers
+ARG PLAYWRIGHT_CHROMIUM_REVISION=1255
+ARG PLAYWRIGHT_FFMPEG_REVISION=1013
+RUN set -eux; \
+    mkdir /out; \
+    for d in "chromium-${PLAYWRIGHT_CHROMIUM_REVISION}" "chromium_headless_shell-${PLAYWRIGHT_CHROMIUM_REVISION}" "ffmpeg-${PLAYWRIGHT_FFMPEG_REVISION}"; do \
+      test -f "/ms-playwright/$d/INSTALLATION_COMPLETE"; \
+      cp -a "/ms-playwright/$d" /out/; \
+    done; \
+    chown -R 0:0 /out; \
+    chmod -R go-w /out
+
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
@@ -285,34 +306,50 @@ RUN set -eux; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
 
 
-# Preinstall Playwright MCP and CLI (globally) so no network download is needed at runtime.
-# @playwright/mcp: the seeded browser MCP runs the playwright-mcp binary directly.
-# `npx @playwright/mcp` is not used: it queries the npm registry on every start even
-# with the package installed globally.
-# @playwright/cli: provides playwright-cli, verified with --help right after install.
-# Then install playwright (browser management) and preinstall chromium plus its system
-# dependencies via --with-deps. @playwright/mcp and @playwright/cli bundle their own
-# playwright-core, which can expect a different Chromium build than
-# playwright@PLAYWRIGHT_VERSION installs, so that build is installed as well (second
-# install line); without it neither can launch a browser. All three packages are
-# pinned; upgrade deliberately. Each pin must bundle Chromium 157.0.8103.50 or later
-# (the pins below all bundle 159.0.8154.6, Playwright revision 1255), and
-# server/playwright_pins_test.go refuses older ones.
+# Playwright MCP, CLI and playwright, installed from a committed lockfile
+# (deploy/playwright-tools): npm ci checks every tarball against its lock
+# integrity hash and runs no lifecycle scripts (none of these packages has an
+# install script). The bins are linked into /usr/local/bin; the seeded browser
+# MCP runs playwright-mcp directly, since `npx @playwright/mcp` queries the npm
+# registry on every start. The ARGs must match package.json and the lock (checked
+# here and in server/playwright_pins_test.go), and each pin must bundle Chromium
+# 157.0.8103.50 or later (these bundle 159.0.8154.6, revision 1255); the test
+# refuses older ones. Browsers come from the playwright-browsers stage; only their
+# system libraries come from apt (`playwright install-deps`).
 ARG PLAYWRIGHT_MCP_VERSION=0.0.86
 ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG PLAYWRIGHT_VERSION=1.65.1
-# playwright-core's exports map hides cli.js from require.resolve, so run the
-# binary npm links for @playwright/mcp instead: it is the copy MCP actually
-# loads, and it installs the Chromium revision that copy expects.
-RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
-    && playwright-cli --help \
-    && playwright install --with-deps chromium \
-    && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
-    && rm -rf /var/lib/apt/lists/*
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
-# directory (server/execpriv_unix.go); the browsers installed above stay in root's
-# cache, which /root's 0711 lets the executor reach.
+# directory (server/execpriv_unix.go); the browsers stay in root's cache, which
+# /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+COPY --from=playwright-browsers /out/ /root/.cache/ms-playwright/
+COPY deploy/playwright-tools/package.json deploy/playwright-tools/package-lock.json /opt/playwright-tools/
+RUN --mount=type=cache,target=/root/.npm set -eux; \
+    cd /opt/playwright-tools; \
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
+    check() { got="$(node -p "require('/opt/playwright-tools/node_modules/$1/package.json').version")"; \
+      [ "$got" = "$2" ] || { echo "$1: lock installs $got, Dockerfile pins $2" >&2; exit 1; }; }; \
+    check @playwright/mcp "$PLAYWRIGHT_MCP_VERSION"; \
+    check @playwright/cli "$PLAYWRIGHT_CLI_VERSION"; \
+    check playwright "$PLAYWRIGHT_VERSION"; \
+    for bin in playwright-mcp playwright-cli playwright; do \
+      ln -s "/opt/playwright-tools/node_modules/.bin/$bin" "/usr/local/bin/$bin"; \
+    done; \
+    playwright-mcp --help >/dev/null; \
+    playwright-cli --help >/dev/null; \
+    playwright install-deps chromium; \
+    rm -rf /var/lib/apt/lists/*
+# Offline: `install` is a no-op only when both playwright-core copies (playwright's
+# and the one @playwright/mcp and @playwright/cli share) find the copied browsers,
+# and fails if it would download. Then launch headless Chromium through each.
+RUN --network=none set -eux; \
+    cd /opt/playwright-tools; \
+    node_modules/.bin/playwright install chromium; \
+    node_modules/.bin/playwright-core install chromium; \
+    for core in node_modules/playwright/node_modules/playwright-core node_modules/playwright-core; do \
+      node -e "require('./$core').chromium.launch().then(b => b.close())"; \
+    done
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
