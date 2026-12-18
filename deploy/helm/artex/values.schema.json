@@ -48,6 +48,7 @@
       "additionalProperties": false,
       "properties": {
         "tag": { "$ref": "#/definitions/tag" },
+        "allowUnpinned": { "type": "boolean" },
         "artex": { "$ref": "#/definitions/image" },
         "runner": { "$ref": "#/definitions/image" },
         "worker": { "$ref": "#/definitions/image" },

@@ -95,7 +95,7 @@ api=$(kubectl get endpointslices -n default -l kubernetes.io/service-name=kubern
 	-o jsonpath='{range .items[*].endpoints[*]}{.addresses[0]}/32,{end}')
 api+=$(kubectl get svc -n default kubernetes -o jsonpath='{.spec.clusterIP}')/32
 echo "node CIDRs ${node%,}, API server $api"
-args=(--set existingSecret=artex-secrets --set images.pullPolicy=Never --set images.tag=e2e
+args=(--set existingSecret=artex-secrets --set images.pullPolicy=Never --set images.tag=e2e --set images.allowUnpinned=true
 	--set images.artex.repository=artex --set images.runner.repository=artex-runner
 	--set images.worker.repository=artex-worker --set images.egressProxy.repository=artex-egress-proxy
 	--set "sandbox.clusterCIDRs={10.42.0.0/16,10.43.0.0/16,${node%,}}" --set "networkPolicy.apiServerCIDRs={$api}")

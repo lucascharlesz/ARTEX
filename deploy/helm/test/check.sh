@@ -28,7 +28,7 @@ VALUES=$OUT/values
 mkdir -p "$VALUES"
 cp "$ROOT"/deploy/helm/test/values/*.yaml "$VALUES"/
 caps() { # caps <name> <cluster CIDRs> <API server CIDRs>: 8 public denied CIDRs
-	printf 'images:\n  tag: "0.8.0"\nexistingSecret: artex-secrets\nsandbox:\n  clusterCIDRs: [%s]\n  proxyDeniedCIDRs: [%s]\nnetworkPolicy:\n  apiServerCIDRs: [%s]\n' \
+	printf 'images:\n  tag: "0.8.0"\n  allowUnpinned: true\nexistingSecret: artex-secrets\nsandbox:\n  clusterCIDRs: [%s]\n  proxyDeniedCIDRs: [%s]\nnetworkPolicy:\n  apiServerCIDRs: [%s]\n' \
 		"$2" "$(printf '"45.0.%d.0/24",' 1 2 3 4 5 6 7 8 | sed 's/,$//')" "$3" >"$VALUES/$1.yaml"
 }
 caps caps-ipv4 "$(printf '"34.%d.0.0/20",' 0 1 2 3 4 5 6 7 | sed 's/,$//')" "$(printf '"35.1.0.%d/32",' 1 2 3 4 5 6 7 8 | sed 's/,$//')"
@@ -92,6 +92,10 @@ refuse() {
 M=(-f "$VALUES/minimal.yaml")
 refuse defaults 'minItems'
 refuse kube130 'incompatible with Kubernetes v1.30' "${M[@]}" --kube-version 1.30.9
+# Images must be pinned by digest unless images.allowUnpinned (minimal.yaml sets it).
+refuse unpinned 'is not pinned by a digest' "${M[@]}" --set images.allowUnpinned=false
+refuse unpinned-one-image 'artex-runner is not pinned by a digest' -f "$VALUES/full.yaml" --set-string images.runner.digest=
+refuse digest-malformed 'images/worker/digest' -f "$VALUES/full.yaml" --set-string images.worker.digest=sha256:0123abcd
 refuse no-tag 'needs a tag' "${M[@]}" --set-string images.tag=
 refuse no-secret 'existingSecret is required' "${M[@]}" --set-string existingSecret=
 # An empty list: the schema (minItems). null removes the key, which the schema
