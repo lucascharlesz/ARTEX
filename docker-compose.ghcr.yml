@@ -1,3 +1,6 @@
+# NOTE: the image tags below are unpinned (a tag can be moved). For production,
+# pin each image by digest (ghcr.io/...:<tag>@sha256:<digest>), or mirror the
+# images to your own registry and pin them there.
 # ARTEX from the published GHCR image, with the same PostgreSQL service as
 # docker-compose.yml. Use this file to run and update without a git checkout:
 #

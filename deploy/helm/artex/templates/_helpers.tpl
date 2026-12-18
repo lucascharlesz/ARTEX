@@ -30,7 +30,8 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- end -}}
 
 {{/* Image reference: include "artex.image" (list . .Values.images.runner). The
-     tag comes from the image or from images.tag; a digest pins it instead. The
+     tag comes from the image or from images.tag; a digest pins it instead, and
+     one is required unless images.allowUnpinned is set. The
      runner images of 0.7.1 and older have no Kubernetes backend, so there is no
      default tag. */}}
 {{- define "artex.image" -}}
@@ -38,6 +39,8 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- $img := index . 1 -}}
 {{- if $img.digest -}}
 {{- printf "%s@%s" $img.repository $img.digest -}}
+{{- else if not $root.Values.images.allowUnpinned -}}
+{{- fail (printf "%s is not pinned by a digest: set its digest (images.artex, runner, worker, egressProxy or jepa .digest=sha256:<64 hex characters>; a tag alone can be moved). To run unpinned images anyway, which is insecure, set images.allowUnpinned=true" $img.repository) -}}
 {{- else -}}
 {{- $msg := printf "%s needs a tag: set images.tag to an ARTEX release with the Kubernetes sandbox backend (after 0.7.1), or a tag or digest for this image" $img.repository -}}
 {{- printf "%s:%s" $img.repository (required $msg ($img.tag | default $root.Values.images.tag)) -}}

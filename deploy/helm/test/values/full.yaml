@@ -1,11 +1,22 @@
 # Every option: image digest, pull secret, recording proxy, RuntimeClass,
 # PriorityClass, ReadWriteMany, external database, IPv6 cluster CIDRs, ingress
-# with TLS, an API server outside the cluster ranges.
+# with TLS, an API server outside the cluster ranges. Every image is pinned by
+# digest, as the chart requires without images.allowUnpinned (the digests are
+# test values, not real images).
 images:
   tag: "0.8.0"
+  artex:
+    repository: registry.example.com:5000/artex
+    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  runner:
+    repository: registry.example.com:5000/artex-runner
+    digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
   worker:
     repository: registry.example.com:5000/artex-worker
     digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  egressProxy:
+    repository: registry.example.com:5000/artex-egress-proxy
+    digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
   pullSecrets: [regcred]
 existingSecret: artex-secrets
 panel:

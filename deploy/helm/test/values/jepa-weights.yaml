@@ -5,6 +5,7 @@
 # download must reach neither.
 images:
   tag: "0.8.0"
+  allowUnpinned: true
 existingSecret: artex-secrets
 jepa:
   enabled: true

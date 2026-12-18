@@ -2,6 +2,7 @@
 # operator's registry and pinned by digest, in active mode.
 images:
   tag: "0.8.0"
+  allowUnpinned: true # the other images are tag-only
   jepa:
     repository: registry.example.com:5000/artex-jepa
     digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

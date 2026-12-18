@@ -18,14 +18,24 @@
 # install does not leave the runner without them.
 
 images:
-  # Tag for the four images. There is no default: runner images up to 0.7.1
-  # have no Kubernetes backend. A tag or digest per image overrides it.
+  # Every image must be pinned by digest: the chart refuses to render an image
+  # without a "digest" below (a tag can be moved, and the default registry is
+  # a personal GitHub account, not an organization). Mirror the images to your
+  # own registry, set each "repository", and set "digest" to the sha256:...
+  # of the mirrored image. The tag is then only a label and may stay empty.
+  # allowUnpinned: true renders tag-only references (images.tag, or a tag per
+  # image) so a quick install runs. INSECURE: do not use it in production.
+  allowUnpinned: false
+  # Tag for the four images, used only with allowUnpinned. There is no
+  # default: runner images up to 0.7.1 have no Kubernetes backend. A tag or
+  # digest per image overrides it.
   tag: ""
   # Panel (web UI, API and agent engine).
   artex:
     repository: ghcr.io/baarai/artex
     tag: ""
-    # sha256:... pulls the image by digest instead of tag.
+    # sha256:<64 hex characters> pulls the image by digest instead of tag.
+    # Required for each image unless images.allowUnpinned is true.
     digest: ""
   # Sandbox runner: creates the task pods through the Kubernetes API.
   runner:
