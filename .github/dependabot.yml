@@ -21,6 +21,19 @@ updates:
       - dependency-name: "golang"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
+  # egress-guard base image: refresh the digest and patch tag, but leave alpine
+  # minor and major moves to a manual change, because a branch move also changes
+  # the apk package pins in the Dockerfile.
+  - package-ecosystem: "docker"
+    directory: "/egress-guard"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps(docker)"
+    ignore:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
   # Keep the SHA-pinned action references current. Dependabot understands the
   # " # vN.N.N" comment next to a pinned commit and bumps both when a tag moves.
   - package-ecosystem: "github-actions"
