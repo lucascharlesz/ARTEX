@@ -1,0 +1,81 @@
+# Ghidra sidecar for the ghidra_* tools (docs/ghidra.md), assembled from
+# sources that can be verified instead of running the third-party
+# biniamfd/ghidra-headless-rest image as is:
+#   - Ghidra: the NSA's own release archive, checked against its SHA-256
+#   - Python and the JDK: Docker Official Images, pinned by digest
+#   - Python packages: wheels only, every one pinned by hash
+#   - the REST server: its source is published only inside that image, so its
+#     files are copied from the pinned digest, and the build fails unless they
+#     are exactly the reviewed set in ghidra/image/server.sha256
+# Nothing else of the third-party image (its OS, JDK, Ghidra copy or Python
+# packages) ends up here, and none of its programs run during the build.
+#
+#   docker buildx build --platform linux/amd64 -f Dockerfile.ghidra -t artex-ghidra .
+#
+# linux/amd64 only: Ghidra ships no linux/arm64 decompiler.
+FROM --platform=linux/amd64 biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3a8448d8ed969079b452306e806f36079c3ddd298f4a618d6e2f1442d AS server
+
+FROM --platform=linux/amd64 eclipse-temurin:21-jdk-jammy@sha256:22f88be5b263ffcbe2e2d70eeea13478a6010736146194f0bfb7f68d91d5bbf1 AS jdk
+
+FROM --platform=$BUILDPLATFORM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS fetch
+# From https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_11.3.2_build
+# The server's export script is written for this version.
+ARG GHIDRA_URL=https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.3.2_build/ghidra_11.3.2_PUBLIC_20250415.zip
+ARG GHIDRA_SHA256=99d45035bdcc3d6627e7b1232b7b379905a9fad76c772c920602e2b5d8b2dac2
+RUN python3 - "$GHIDRA_URL" "$GHIDRA_SHA256" <<'PY'
+import hashlib, os, sys, urllib.request, zipfile
+url, want = sys.argv[1:]
+digest = hashlib.sha256()
+with urllib.request.urlopen(url, timeout=60) as src, open("/tmp/ghidra.zip", "wb") as dst:
+    while chunk := src.read(1 << 20):
+        digest.update(chunk)
+        dst.write(chunk)
+if digest.hexdigest() != want:
+    sys.exit(f"checksum mismatch for {url}: want {want} got {digest.hexdigest()}")
+with zipfile.ZipFile("/tmp/ghidra.zip") as archive:
+    for item in archive.infolist():
+        path = archive.extract(item, "/opt")
+        mode = item.external_attr >> 16 & 0o777
+        if mode:
+            os.chmod(path, mode)
+os.remove("/tmp/ghidra.zip")
+PY
+COPY ghidra/image/ /build/
+COPY --from=server /srv/ /verify/srv/
+COPY --from=server /opt/ghidra_11.3.2_PUBLIC/ghidra_scripts/export_json.py /verify/scripts/export_json.py
+# Every file must match, and no file may be there that the list does not name.
+RUN set -eu; \
+    rm /verify/srv/requirements.lock; \
+    cd /verify; \
+    sha256sum --strict --quiet -c /build/server.sha256; \
+    find srv scripts -type f | LC_ALL=C sort > /tmp/have; \
+    awk '{print $2}' /build/server.sha256 | LC_ALL=C sort > /tmp/want; \
+    diff /tmp/want /tmp/have; \
+    [ -z "$(find srv scripts ! -type f ! -type d)" ]; \
+    mkdir -p /opt/ghidra_11.3.2_PUBLIC/ghidra_scripts; \
+    cp scripts/export_json.py /opt/ghidra_11.3.2_PUBLIC/ghidra_scripts/; \
+    pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+      --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 \
+      --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none \
+      --target /site -r /build/requirements.lock; \
+    chmod -R a+rX,go-w /opt/ghidra_11.3.2_PUBLIC /verify /site
+
+FROM --platform=linux/amd64 python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ENV JAVA_HOME=/opt/java/openjdk \
+    PATH=/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    GHIDRA_HOME=/opt/ghidra_11.3.2_PUBLIC \
+    DATA_DIR=/data/ghidra_projects \
+    PYTHONPATH=/site \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
+COPY --from=fetch /opt/ghidra_11.3.2_PUBLIC /opt/ghidra_11.3.2_PUBLIC
+COPY --from=fetch /site /site
+COPY --from=fetch /verify/srv /srv
+RUN groupadd --gid 10001 ghidra \
+ && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/ghidra --shell /usr/sbin/nologin ghidra \
+ && install -d -o 10001 -g 10001 /data/ghidra_projects
+WORKDIR /srv
+USER 10001:10001
+EXPOSE 9090
+CMD ["python3", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "9090", "--workers", "1", "--no-access-log"]

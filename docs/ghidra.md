@@ -24,6 +24,14 @@ ARTEX_GHIDRA_API_KEY=
 
 The overlay defaults `ARTEX_GHIDRA_URL` to the bundled service; a value already in `.env` wins.
 
+### Building a verified image
+
+The sidecar image is a third-party build: its OS packages, JDK and Ghidra copy are the publisher's. `Dockerfile.ghidra` assembles the same service from sources that can be checked: the NSA's Ghidra release archive (SHA-256 verified), Docker Official Images for Python and the JDK (pinned by digest) and hash-locked Python wheels. Only the REST server's own files are taken from the pinned third-party image, and the build fails unless they are exactly the files listed in `ghidra/image/server.sha256`. Changing that list means reviewing the new files first.
+
+```bash
+docker buildx build --platform linux/amd64 -f Dockerfile.ghidra -t artex-ghidra .
+```
+
 ## Configuration
 
 | Variable | Meaning |
