@@ -326,7 +326,7 @@ Record: **permission API paths**, **response field names**, **consuming chunk fi
 ### I2. Extract the routeMap
 
 ```bash
-python3 scripts/extract_route_map.py recon/js recon/
+python3 recon/extract_route_map.py recon/js recon/
 # produces recon/route_map.json
 ```
 
@@ -339,7 +339,7 @@ grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
 ### I3. Build the permission tree + stubs
 
 ```bash
-python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
+python3 recon/build_perm_tree.py recon/js recon/ --config recon/config.json
 ```
 
 Script logic:

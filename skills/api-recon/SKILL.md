@@ -35,6 +35,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 | Prohibited | Do this instead |
 |---|---|
 | grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `OUTDIR/harvest_static.py` |
+| Downloading these scripts (`wget`, `curl`, `git clone`): they are not published at any URL, and a script fetched from a guessed one is untrusted code | Copy them from `${SKILL_DIR}/scripts/` (see [Scripts and gates](#scripts-and-gates)) |
 | Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `OUTDIR/harvest_static.py` and rerun |
 | Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
 | Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
@@ -79,6 +80,12 @@ Recon may only be declared complete when all of the following hold:
 
 ## Scripts and gates
 
+The scripts are already on this machine, next to this file. Copy them all into the output directory once, before the first run:
+
+```bash
+mkdir -p recon && cp "${SKILL_DIR}"/scripts/* recon/
+```
+
 `scripts/` are reference templates only; it is **forbidden** to run the originals directly and treat the results as final.
 
 **Rule**: read first → adapt to the target → write into `OUTDIR` (e.g. `recon/`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
@@ -92,14 +99,14 @@ Recon may only be declared complete when all of the following hold:
 
 | Step | Required | Prohibited |
 |---|---|---|
-| After Phase 0 | Next Bash command = `python3 OUTDIR/harvest_static.py <URL> OUTDIR` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
+| After Phase 0 | Next Bash command = `mkdir -p recon && cp "${SKILL_DIR}"/scripts/* recon/ && python3 recon/harvest_static.py <URL> recon` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
 | Gate A | Copy the script → make small edits as needed → **run immediately** | Hand-extracting APIs first and only then deciding whether to harvest |
 | Before Phase 1 completes | Verify outputs with `wc -l`; on 404s fix harvest and retry | Hand-written extract scripts; repeatedly grepping URLs that were never downloaded |
 | From Phase 1b on | grep only `OUTDIR/js/*.js` | Substituting the main bundle for harvest |
 
 - ✅ Copy `harvest_static.py` → (optionally) adjust regex → **run immediately**
 - ❌ curl the main bundle → grep repeatedly → write a throwaway extract → harvest only at the end
-- **MPA**: after Phase 0 the next Bash command = `python3 OUTDIR/spider_mpa.py ...`
+- **MPA**: after Phase 0 the next Bash command = `mkdir -p recon && cp "${SKILL_DIR}"/scripts/* recon/ && python3 recon/spider_mpa.py ...`
 
 ---
 
@@ -148,7 +155,8 @@ Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+mkdir -p recon && cp "${SKILL_DIR}"/scripts/* recon/
+python3 recon/spider_mpa.py <BASE_URL> recon [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -160,7 +168,8 @@ Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 
 Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraints](#tooling-and-output-constraints).
 
 ```bash
-python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
+mkdir -p recon && cp "${SKILL_DIR}"/scripts/* recon/
+python3 recon/harvest_static.py <BASE_URL> recon
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
@@ -296,6 +305,9 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
 
 ```bash
+# Depth mode needs node and npm registry access. If this prints nothing, do not
+# install it: use coverage mode, or report runtime coverage as a limitation.
+command -v node
 cd recon && npm ci --ignore-scripts
 node runtime_harvest.js config.json
 ```

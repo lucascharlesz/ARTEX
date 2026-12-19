@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,42 @@ func TestWorkerImageShipsSkillsAtPanelPath(t *testing.T) {
 		switch strings.TrimSpace(line) {
 		case "skills", "skills/", "/skills", "skills/**":
 			t.Errorf(".dockerignore excludes skills/ from the build context: %q", line)
+		}
+	}
+}
+
+// A skill that ships scripts must say where they are: without a path the agent
+// has been seen inventing a download URL for a script the image already has.
+func TestSkillsWithScriptsNameTheirPath(t *testing.T) {
+	dirs, err := filepath.Glob(filepath.Join("..", "skills", "*", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) == 0 {
+		t.Fatal("no skill with a scripts directory found")
+	}
+	for _, dir := range dirs {
+		skill := filepath.Join(filepath.Dir(dir), "SKILL.md")
+		raw, err := os.ReadFile(skill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.ReplaceAll(string(raw), `"`, ""), "${SKILL_DIR}/scripts/") {
+			t.Errorf("%s ships scripts/ but never refers to ${SKILL_DIR}/scripts/", skill)
+		}
+	}
+}
+
+// Agents reach for either downloader, so the worker has both.
+func TestWorkerImageHasCurlAndWget(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile.worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := strings.Fields(strings.ReplaceAll(string(raw), ";", " "))
+	for _, tool := range []string{"curl", "wget"} {
+		if !slices.Contains(words, tool) {
+			t.Errorf("Dockerfile.worker does not install %s", tool)
 		}
 	}
 }
