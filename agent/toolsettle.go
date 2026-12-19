@@ -20,6 +20,10 @@ import (
 // what really happened to it.
 const interruptedToolText = "tool execution interrupted"
 
+// operatorQuestionDelivered is the result of an ask_operator call that paused its
+// own run: the question is posted before the pause starts.
+const operatorQuestionDelivered = "Question delivered to the operator. The intent is paused until the operator replies; the reply arrives as the next input."
+
 const (
 	// writeBackGrace bounds how long a write-back may run past the run budget.
 	writeBackGrace = 30 * time.Second
@@ -72,6 +76,7 @@ type callOutcome struct {
 	text    string
 	isError bool
 	write   bool
+	asked   bool // an ask_operator call
 }
 
 type trackedCall struct {
@@ -132,7 +137,8 @@ func (t *toolTracker) begin(id string, startCtx context.Context) (*trackedCall, 
 }
 
 // settle waits a bounded time for an interrupted call and reports its outcome.
-// All calls interrupted together share the same waiting time.
+// All calls interrupted together share the same waiting time. ask_operator is
+// never waited for: it returns only after this run has exited.
 func (t *toolTracker) settle(id, name, input string) callOutcome {
 	write := isWriteBackCall(name, input)
 	t.mu.Lock()
@@ -155,6 +161,9 @@ func (t *toolTracker) settle(id, name, input string) callOutcome {
 		return callOutcome{state: callNotStarted, write: write}
 	}
 	t.mu.Unlock()
+	if name == "ask_operator" {
+		return callOutcome{state: callRunning, asked: true}
+	}
 
 	finished := false
 	if write && budgetOnly {
@@ -209,6 +218,10 @@ func (o callOutcome) describe(ctx context.Context) (text string, isError bool, m
 		if c, short, _, ok := AbortReason(ctx); ok {
 			code, reason = c, short
 		}
+	}
+	if o.asked && code == AbortOperatorHandoff.Code {
+		meta, _ = json.Marshal(map[string]any{"cause": code, "state": "finished"})
+		return operatorQuestionDelivered, false, meta
 	}
 	state := "finished"
 	switch o.state {
