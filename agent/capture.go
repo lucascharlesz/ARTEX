@@ -58,6 +58,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	ctx = WithStopTracker(ctx)
 	hookRefusals := newHookRefusalTracker()
 	ctx = withHookRefusalTracker(ctx, hookRefusals)
+	calls := newToolTracker()
+	ctx = withToolTracker(ctx, calls)
+	calls.runCtx = ctx
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
@@ -68,6 +71,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		}
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
+	toolInputs := map[string]string{}
 
 	var tbuf strings.Builder
 	var tkind string
@@ -118,6 +122,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
 			in := string(ev.ToolUse.Input)
+			toolInputs[ev.ToolUse.ID] = in
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
@@ -132,11 +137,22 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			intercept.TouchStatefulHeartbeat(ctx)
 			flush()
 			out := blocksText(ev.ToolResult.Content)
-			lastTool.done(ev.ToolResult.ToolUseID)
-			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			toolName := toolNames[ev.ToolResult.ToolUseID]
+			// The loop guards below keep judging the harness's own text; the trace,
+			// the audit and the model get what really happened to the call.
+			shown, shownErr := out, ev.ToolResult.IsError
 			var meta json.RawMessage
-			if ev.ToolResult.IsError {
+			if isInterruptedResult(ev.ToolResult) && toolName != "ask_operator" {
+				outcome := calls.settle(ev.ToolResult.ToolUseID, toolName, toolInputs[ev.ToolResult.ToolUseID])
+				shown, shownErr, meta = outcome.describe(ctx)
+				ev.ToolResult.Content[0].Text = outcome.modelText(shown)
+			} else if state, ended := calls.endedEarly(ev.ToolResult.ToolUseID); ended && toolName != "ask_operator" {
+				shown, _, meta = callOutcome{state: state, text: out}.describe(ctx)
+			}
+			delete(toolInputs, ev.ToolResult.ToolUseID)
+			lastTool.done(ev.ToolResult.ToolUseID)
+			auditTrace.Complete(ev.ToolResult.ToolUseID, shown, shownErr)
+			if ev.ToolResult.IsError && meta == nil {
 				if hookRefusals.consume(toolName, out) {
 					meta = json.RawMessage(`{"hook_refused":true}`)
 				} else if refusal, ok := hookRefusals.consumePlatformRefusal(toolName, out); ok {
@@ -144,7 +160,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 			}
 			rec(db.Activity{Kind: "tool_result", Tool: toolName, ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta})
+				IsError: shownErr, Summary: firstLine(shown, 200), Detail: shown, Metadata: meta})
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {
