@@ -183,3 +183,48 @@ func TestToolTrackerAbandonedCallIsRefused(t *testing.T) {
 		t.Fatalf("res=%+v err=%v ran=%v", res, err, ran)
 	}
 }
+
+// ask_operator pauses its own run and returns only after that run has exited, so
+// the trace must report the delivered question without waiting for the call.
+func TestAskOperatorPauseIsNotAnError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	exited := make(chan struct{})
+	p := newSettleProvider(0, settleCall{"a1", "ask_operator"})
+	start := time.Now()
+	results, reason := runSettle(t, ctx, p, 0,
+		settleTool("ask_operator", func(context.Context) (actool.Result, error) {
+			cancel(AbortOperatorHandoff)
+			<-exited
+			return actool.Text("late"), nil
+		}))
+	close(exited)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the pause took %v: it waited for ask_operator", took)
+	}
+	got := results["a1"]
+	if got.IsError || got.Detail != operatorQuestionDelivered || strings.Contains(got.Detail, interruptedToolText) {
+		t.Fatalf("trace result = error:%v %q", got.IsError, got.Detail)
+	}
+	if !strings.Contains(string(got.Metadata), AbortOperatorHandoff.Code) {
+		t.Fatalf("metadata=%s", got.Metadata)
+	}
+	if reason != harness.ReasonAbortedTools {
+		t.Fatalf("reason=%q, want the run to stop for the pause", reason)
+	}
+}
+
+func TestAskOperatorCutOffByTheUserIsStillAnError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	exited := make(chan struct{})
+	p := newSettleProvider(0, settleCall{"a1", "ask_operator"})
+	results, _ := runSettle(t, ctx, p, 0,
+		settleTool("ask_operator", func(context.Context) (actool.Result, error) {
+			cancel(AbortPausedByUser)
+			<-exited
+			return actool.Text("late"), nil
+		}))
+	close(exited)
+	if got := results["a1"]; !got.IsError || !strings.Contains(got.Detail, AbortPausedByUser.Short) {
+		t.Fatalf("trace result = error:%v %q", got.IsError, got.Detail)
+	}
+}

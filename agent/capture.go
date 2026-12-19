@@ -142,7 +142,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			// the audit and the model get what really happened to the call.
 			shown, shownErr := out, ev.ToolResult.IsError
 			var meta json.RawMessage
-			if isInterruptedResult(ev.ToolResult) && toolName != "ask_operator" {
+			if isInterruptedResult(ev.ToolResult) {
 				outcome := calls.settle(ev.ToolResult.ToolUseID, toolName, toolInputs[ev.ToolResult.ToolUseID])
 				shown, shownErr, meta = outcome.describe(ctx)
 				ev.ToolResult.Content[0].Text = outcome.modelText(shown)
